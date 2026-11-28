@@ -1,5 +1,6 @@
-// server/db.js — SQLite persistence layer (node:sqlite, zero external services)
-import { DatabaseSync } from 'node:sqlite';
+// server/db.js — Turso / libSQL persistence layer
+import { createClient } from '@libsql/client';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,34 +13,54 @@ if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = process.env.MTR_DB_FILE || path.join(DATA_DIR, 'mtr.db');
 export const dbFile = DB_FILE;
 
-export const db = new DatabaseSync(DB_FILE);
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
+const tursoUrl = process.env.TURSO_DATABASE_URL;
+const tursoAuthToken = process.env.TURSO_AUTH_TOKEN;
+
+export const db = createClient(
+  tursoUrl
+    ? { url: tursoUrl, authToken: tursoAuthToken }
+    : { url: `file:${DB_FILE}` }
+);
+
+const txStorage = new AsyncLocalStorage();
+
+function getExecutor() {
+  return txStorage.getStore() || db;
+}
 
 /** Run a statement that changes data. */
-export function run(sql, params = []) {
-  return db.prepare(sql).run(...params);
+export async function run(sql, params = []) {
+  const res = await getExecutor().execute({ sql, args: params });
+  return {
+    changes: Number(res.rowsAffected ?? 0),
+    lastInsertRowid: res.lastInsertRowid != null ? Number(res.lastInsertRowid) : undefined,
+  };
 }
 
 /** Get a single row. */
-export function get(sql, params = []) {
-  return db.prepare(sql).get(...params);
+export async function get(sql, params = []) {
+  const res = await getExecutor().execute({ sql, args: params });
+  return res.rows[0];
 }
 
 /** Get all rows. */
-export function all(sql, params = []) {
-  return db.prepare(sql).all(...params);
+export async function all(sql, params = []) {
+  const res = await getExecutor().execute({ sql, args: params });
+  return res.rows;
 }
 
-/** Wrap a function in a transaction. */
-export function tx(fn) {
-  db.exec('BEGIN');
+/** Wrap an async function in a transaction. */
+export async function tx(fn) {
+  const existingTx = txStorage.getStore();
+  if (existingTx) return await fn();
+
+  const transaction = await db.transaction('write');
   try {
-    const out = fn();
-    db.exec('COMMIT');
+    const out = await txStorage.run(transaction, async () => await fn());
+    await transaction.commit();
     return out;
   } catch (err) {
-    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    try { await transaction.rollback(); } catch { /* ignore */ }
     throw err;
   }
 }
@@ -82,7 +103,7 @@ CREATE TABLE IF NOT EXISTS categories (
   slug TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   name_rw TEXT,
-  kind TEXT NOT NULL DEFAULT 'group',            -- group | type
+  kind TEXT NOT NULL DEFAULT 'group',
   parent_slug TEXT REFERENCES categories(slug) ON DELETE SET NULL,
   image TEXT,
   description TEXT,
@@ -99,10 +120,10 @@ CREATE TABLE IF NOT EXISTS products (
   category_slug TEXT NOT NULL REFERENCES categories(slug),
   short_desc TEXT,
   description TEXT,
-  features TEXT NOT NULL DEFAULT '[]',           -- JSON array of strings
+  features TEXT NOT NULL DEFAULT '[]',
   badge TEXT,
   image TEXT,
-  gallery TEXT NOT NULL DEFAULT '[]',            -- JSON array
+  gallery TEXT NOT NULL DEFAULT '[]',
   firmness TEXT,
   comfort TEXT,
   material TEXT,
@@ -115,16 +136,15 @@ CREATE TABLE IF NOT EXISTS products (
 );
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_slug);
 
--- Every sellable size / thickness combination
 CREATE TABLE IF NOT EXISTS variants (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
   sku TEXT NOT NULL UNIQUE,
-  label TEXT NOT NULL,            -- e.g. "Queen (Large) · 190x160x20"
-  size TEXT,                      -- single | double | queen | king
-  size_label TEXT,                -- e.g. "Queen (Large)"
-  dimensions TEXT,                -- e.g. "190 x 160 x 20 cm"
-  price INTEGER NOT NULL,         -- RWF
+  label TEXT NOT NULL,
+  size TEXT,
+  size_label TEXT,
+  dimensions TEXT,
+  price INTEGER NOT NULL,
   cost INTEGER NOT NULL DEFAULT 0,
   stock INTEGER NOT NULL DEFAULT 0,
   low_stock_threshold INTEGER NOT NULL DEFAULT 5,
@@ -138,7 +158,7 @@ CREATE TABLE IF NOT EXISTS stock_movements (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   variant_id INTEGER NOT NULL REFERENCES variants(id) ON DELETE CASCADE,
   delta INTEGER NOT NULL,
-  reason TEXT NOT NULL,           -- restock | sale | return | adjustment | damage
+  reason TEXT NOT NULL,
   note TEXT,
   user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL
@@ -168,10 +188,10 @@ CREATE TABLE IF NOT EXISTS orders (
   city TEXT,
   address TEXT,
   note TEXT,
-  channel TEXT NOT NULL DEFAULT 'web',           -- web | whatsapp | phone | walk-in
+  channel TEXT NOT NULL DEFAULT 'web',
   status TEXT NOT NULL DEFAULT 'pending',
   payment_status TEXT NOT NULL DEFAULT 'unpaid',
-  payment_method TEXT,                            -- momo | airtel | cash | card | bank
+  payment_method TEXT,
   subtotal INTEGER NOT NULL DEFAULT 0,
   discount INTEGER NOT NULL DEFAULT 0,
   coupon_code TEXT,
@@ -248,18 +268,18 @@ CREATE TABLE IF NOT EXISTS contact_messages (
 );
 `;
 
-export function migrate() {
-  db.exec(SCHEMA);
+export async function migrate() {
+  await db.executeMultiple(SCHEMA);
 }
 
-export function getSetting(key, fallback = null) {
-  const row = get('SELECT value FROM settings WHERE key = ?', [key]);
+export async function getSetting(key, fallback = null) {
+  const row = await get('SELECT value FROM settings WHERE key = ?', [key]);
   if (!row) return fallback;
   try { return JSON.parse(row.value); } catch { return row.value; }
 }
 
-export function setSetting(key, value) {
-  run(
+export async function setSetting(key, value) {
+  await run(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     [key, JSON.stringify(value)]
   );
