@@ -1,0 +1,43 @@
+# =============================================================================
+# MTR Store — .gitignore
+# Files/folders below will NOT be uploaded to GitHub.
+# =============================================================================
+
+# --- Dependencies ------------------------------------------------------------
+node_modules/
+
+# --- Database (SQLite) -------------------------------------------------------
+# Local dev database + WAL/SHM sidecar files. Render regenerates via `npm run seed`.
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# --- Environment / secrets ---------------------------------------------------
+.env
+.env.local
+.env.*.local
+
+# --- OS / editor artifacts ---------------------------------------------------
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# --- Build / coverage (if you add tooling later) -----------------------------
+dist/
+build/
+.nyc_output/
+coverage/
+
+# --- IDE --------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# --- Misc --------------------------------------------------------------------
+.turbo
