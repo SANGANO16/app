@@ -22,8 +22,8 @@ export function couponDiscount(subtotal, coupon) {
   return Math.min(subtotal, coupon.value);
 }
 
-export function validateCoupon(code, subtotal) {
-  const coupon = get('SELECT * FROM coupons WHERE code = ? COLLATE NOCASE AND is_active = 1', [String(code || '').trim()]);
+export async function validateCoupon(code, subtotal) {
+  const coupon = await get('SELECT * FROM coupons WHERE code = ? COLLATE NOCASE AND is_active = 1', [String(code || '').trim()]);
   if (!coupon) return { ok: false, error: 'Coupon not found' };
   const now = nowIso();
   if (coupon.starts_at && now < coupon.starts_at) return { ok: false, error: 'Coupon is not active yet' };
@@ -35,37 +35,37 @@ export function validateCoupon(code, subtotal) {
   return { ok: true, coupon, discount: couponDiscount(subtotal, coupon) };
 }
 
-export function deliveryFeeFor(city, subtotal) {
-  const c = getSetting('commerce', {});
+export async function deliveryFeeFor(city, subtotal) {
+  const c = await getSetting('commerce', {});
   if (subtotal >= (c.freeDeliveryOver ?? 100000)) return 0;
   const isKigali = !city || /kigali/i.test(city);
   return isKigali ? (c.deliveryFeeKigali ?? 10000) : (c.deliveryFeeUpcountry ?? 25000);
 }
 
-export function findOrCreateCustomer({ name, email, phone, city, address }) {
+export async function findOrCreateCustomer({ name, email, phone, city, address }) {
   const now = nowIso();
-  let cust = phone ? get('SELECT * FROM customers WHERE phone = ?', [phone]) : null;
-  if (!cust && email) cust = get('SELECT * FROM customers WHERE email = ?', [email]);
+  let cust = phone ? await get('SELECT * FROM customers WHERE phone = ?', [phone]) : null;
+  if (!cust && email) cust = await get('SELECT * FROM customers WHERE email = ?', [email]);
   if (cust) {
-    run(
+    await run(
       `UPDATE customers SET name = COALESCE(NULLIF(?,''), name), email = COALESCE(NULLIF(?,''), email),
        city = COALESCE(NULLIF(?,''), city), address = COALESCE(NULLIF(?,''), address), updated_at = ? WHERE id = ?`,
       [name || '', email || '', city || '', address || '', now, cust.id]
     );
-    return get('SELECT * FROM customers WHERE id = ?', [cust.id]);
+    return await get('SELECT * FROM customers WHERE id = ?', [cust.id]);
   }
-  const info = run(
+  const info = await run(
     `INSERT INTO customers (name,email,phone,city,address,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`,
     [name, email || null, phone, city || null, address || null, now, now]
   );
-  return get('SELECT * FROM customers WHERE id = ?', [Number(info.lastInsertRowid)]);
+  return await get('SELECT * FROM customers WHERE id = ?', [Number(info.lastInsertRowid)]);
 }
 
 /**
  * Creates an order. Lines: [{ variantId, qty }]
  * Prices always come from the database — never from the client.
  */
-export function createOrder(payload, opts = {}) {
+export async function createOrder(payload, opts = {}) {
   const { items = [], customer = {}, couponCode, channel = 'web', note, paymentMethod, deposit = false } = payload;
   if (!items.length) throw Object.assign(new Error('Your cart is empty'), { status: 400 });
   if (!customer.name || !customer.phone) {
@@ -75,14 +75,14 @@ export function createOrder(payload, opts = {}) {
     throw Object.assign(new Error('Enter a valid phone number, e.g. 0788123456'), { status: 400 });
   }
 
-  return tx(() => {
+  return await tx(async () => {
     const lines = [];
     let subtotal = 0;
     let cost = 0;
 
     for (const item of items) {
       // Accept both snake_case (API/tests) and camelCase (cart store) shapes.
-      const v = get(
+      const v = await get(
         `SELECT v.*, p.name AS product_name, p.image, p.is_active AS pactive
          FROM variants v JOIN products p ON p.id = v.product_id
          WHERE v.id = ?`,
@@ -107,22 +107,22 @@ export function createOrder(payload, opts = {}) {
     let discount = 0;
     let coupon = null;
     if (couponCode) {
-      const check = validateCoupon(couponCode, subtotal);
+      const check = await validateCoupon(couponCode, subtotal);
       if (check.ok) { discount = check.discount; coupon = check.coupon; }
       else if (opts.strictCoupon) throw Object.assign(new Error(check.error), { status: 400 });
     }
 
-    const deliveryFee = opts.overrideDeliveryFee ?? deliveryFeeFor(customer.city, subtotal);
+    const deliveryFee = opts.overrideDeliveryFee ?? await deliveryFeeFor(customer.city, subtotal);
     const total = Math.max(0, subtotal - discount + deliveryFee);
-    const commerce = getSetting('commerce', {});
+    const commerce = await getSetting('commerce', {});
     const depositPaid = deposit ? Math.min(commerce.depositAmount ?? 5000, total) : 0;
 
-    const cust = findOrCreateCustomer(customer);
+    const cust = await findOrCreateCustomer(customer);
     const now = nowIso();
     const status = opts.status || 'pending';
     const paymentStatus = depositPaid >= total && total > 0 ? 'paid' : depositPaid > 0 ? 'deposit' : 'unpaid';
 
-    const info = run(
+    const info = await run(
       `INSERT INTO orders (order_no, customer_id, customer_name, customer_email, customer_phone, city, address, note,
         channel, status, payment_status, payment_method, subtotal, discount, coupon_code, delivery_fee, deposit_paid,
         total, amount_paid, assigned_to, created_at, updated_at)
@@ -138,56 +138,56 @@ export function createOrder(payload, opts = {}) {
     const orderId = Number(info.lastInsertRowid);
 
     for (const l of lines) {
-      run(
+      await run(
         `INSERT INTO order_items (order_id, variant_id, product_id, name, sku, image, unit_price, qty, line_total, cost)
          VALUES (?,?,?,?,?,?,?,?,?,?)`,
         [orderId, l.v.id, l.v.product_id, `${l.v.product_name} — ${l.v.label}`, l.v.sku, l.v.image, l.v.price, l.qty, l.lineTotal, l.v.cost]
       );
       // reserve stock when the order is confirmed, not while it waits for a callback
       if (status !== 'pending' && opts.enforceStock !== false) {
-        run('UPDATE variants SET stock = stock - ? WHERE id = ?', [l.qty, l.v.id]);
-        run(
+        await run('UPDATE variants SET stock = stock - ? WHERE id = ?', [l.qty, l.v.id]);
+        await run(
           `INSERT INTO stock_movements (variant_id, delta, reason, note, user_id, created_at) VALUES (?,?,?,?,?,?)`,
-          [l.v.id, -l.qty, 'sale', `Order ${makeOrderNoReadable(orderId)}`, opts.userId ?? null, now]
+          [l.v.id, -l.qty, 'sale', `Order ${await makeOrderNoReadable(orderId)}`, opts.userId ?? null, now]
         );
       }
     }
 
-    if (coupon) run('UPDATE coupons SET used_count = used_count + 1 WHERE id = ?', [coupon.id]);
+    if (coupon) await run('UPDATE coupons SET used_count = used_count + 1 WHERE id = ?', [coupon.id]);
 
     if (depositPaid > 0) {
-      run(
+      await run(
         `INSERT INTO payments (order_id, amount, method, reference, received_by, note, created_at) VALUES (?,?,?,?,?,?,?)`,
         [orderId, depositPaid, paymentMethod || 'momo', `DEPOSIT-${orderId}`, null, 'Reservation deposit', now]
       );
     }
 
-    return getOrderById(orderId);
+    return await getOrderById(orderId);
   });
 }
 
-function makeOrderNoReadable(id) {
-  const o = get('SELECT order_no FROM orders WHERE id = ?', [id]);
+async function makeOrderNoReadable(id) {
+  const o = await get('SELECT order_no FROM orders WHERE id = ?', [id]);
   return o?.order_no || `#${id}`;
 }
 
-export function getOrderById(id) {
-  const order = get('SELECT * FROM orders WHERE id = ?', [id]);
+export async function getOrderById(id) {
+  const order = await get('SELECT * FROM orders WHERE id = ?', [id]);
   if (!order) return null;
-  const items = all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id', [id]);
-  const payments = all(
+  const items = await all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id', [id]);
+  const payments = await all(
     `SELECT p.*, u.name AS received_by_name FROM payments p
      LEFT JOIN users u ON u.id = p.received_by WHERE p.order_id = ? ORDER BY p.created_at`,
     [id]
   );
-  const customer = order.customer_id ? get('SELECT * FROM customers WHERE id = ?', [order.customer_id]) : null;
-  const agent = order.assigned_to ? get('SELECT id, name, email FROM users WHERE id = ?', [order.assigned_to]) : null;
+  const customer = order.customer_id ? await get('SELECT * FROM customers WHERE id = ?', [order.customer_id]) : null;
+  const agent = order.assigned_to ? await get('SELECT id, name, email FROM users WHERE id = ?', [order.assigned_to]) : null;
   return { order, items, payments, customer, agent };
 }
 
 /** Applies a status change plus its side effects (stock return, timestamps). */
-export function changeOrderStatus(orderId, nextStatus, actor, extra = {}) {
-  const order = get('SELECT * FROM orders WHERE id = ?', [orderId]);
+export async function changeOrderStatus(orderId, nextStatus, actor, extra = {}) {
+  const order = await get('SELECT * FROM orders WHERE id = ?', [orderId]);
   if (!order) throw Object.assign(new Error('Order not found'), { status: 404 });
   if (!ORDER_STATUSES.includes(nextStatus)) throw Object.assign(new Error('Unknown status'), { status: 400 });
 
@@ -199,20 +199,20 @@ export function changeOrderStatus(orderId, nextStatus, actor, extra = {}) {
     );
   }
 
-  return tx(() => {
+  return await tx(async () => {
     const now = nowIso();
     const patch = { status: nextStatus, updated_at: now };
 
     // Stock effects
-    const items = all('SELECT * FROM order_items WHERE order_id = ?', [orderId]);
+    const items = await all('SELECT * FROM order_items WHERE order_id = ?', [orderId]);
     const releasesStock = ['cancelled', 'returned'].includes(nextStatus);
     const reservesStock = ['confirmed', 'processing', 'out_for_delivery', 'delivered'].includes(nextStatus);
 
     if (reservesStock && order.status === 'pending') {
       for (const it of items) {
         if (!it.variant_id) continue;
-        run('UPDATE variants SET stock = stock - ? WHERE id = ?', [it.qty, it.variant_id]);
-        run(
+        await run('UPDATE variants SET stock = stock - ? WHERE id = ?', [it.qty, it.variant_id]);
+        await run(
           `INSERT INTO stock_movements (variant_id, delta, reason, note, user_id, created_at) VALUES (?,?,?,?,?,?)`,
           [it.variant_id, -it.qty, 'sale', `Order ${order.order_no}`, actor?.id ?? null, now]
         );
@@ -221,8 +221,8 @@ export function changeOrderStatus(orderId, nextStatus, actor, extra = {}) {
     if (releasesStock && !['cancelled', 'returned'].includes(order.status)) {
       for (const it of items) {
         if (!it.variant_id) continue;
-        run('UPDATE variants SET stock = stock + ? WHERE id = ?', [it.qty, it.variant_id]);
-        run(
+        await run('UPDATE variants SET stock = stock + ? WHERE id = ?', [it.qty, it.variant_id]);
+        await run(
           `INSERT INTO stock_movements (variant_id, delta, reason, note, user_id, created_at) VALUES (?,?,?,?,?,?)`,
           [it.variant_id, it.qty, 'return', `Order ${order.order_no} ${nextStatus}`, actor?.id ?? null, now]
         );
@@ -235,13 +235,13 @@ export function changeOrderStatus(orderId, nextStatus, actor, extra = {}) {
     if (extra.assigned_to !== undefined) patch.assigned_to = extra.assigned_to;
 
     const cols = Object.keys(patch);
-    run(`UPDATE orders SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`, [...cols.map((c) => patch[c]), orderId]);
-    return getOrderById(orderId);
+    await run(`UPDATE orders SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`, [...cols.map((c) => patch[c]), orderId]);
+    return await getOrderById(orderId);
   });
 }
 
-export function recordPayment(orderId, { amount, method, reference, note }, actor) {
-  const order = get('SELECT * FROM orders WHERE id = ?', [orderId]);
+export async function recordPayment(orderId, { amount, method, reference, note }, actor) {
+  const order = await get('SELECT * FROM orders WHERE id = ?', [orderId]);
   if (!order) throw Object.assign(new Error('Order not found'), { status: 404 });
   const amt = Math.round(Number(amount));
   if (!Number.isFinite(amt) || amt <= 0) throw Object.assign(new Error('Enter a valid amount'), { status: 400 });
@@ -249,15 +249,15 @@ export function recordPayment(orderId, { amount, method, reference, note }, acto
     throw Object.assign(new Error('Payment exceeds the order total'), { status: 400 });
   }
 
-  return tx(() => {
+  return await tx(async () => {
     const now = nowIso();
-    run(
+    await run(
       `INSERT INTO payments (order_id, amount, method, reference, received_by, note, created_at) VALUES (?,?,?,?,?,?,?)`,
       [orderId, amt, method || 'cash', reference || null, actor?.id ?? null, note || null, now]
     );
     const paid = order.amount_paid + amt;
     const paymentStatus = paid >= order.total ? 'paid' : (order.deposit_paid > 0 || paid > 0) ? 'partial' : 'unpaid';
-    run('UPDATE orders SET amount_paid = ?, payment_status = ?, updated_at = ? WHERE id = ?', [paid, paymentStatus, now, orderId]);
-    return getOrderById(orderId);
+    await run('UPDATE orders SET amount_paid = ?, payment_status = ?, updated_at = ? WHERE id = ?', [paid, paymentStatus, now, orderId]);
+    return await getOrderById(orderId);
   });
 }

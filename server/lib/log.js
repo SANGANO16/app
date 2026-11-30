@@ -2,9 +2,9 @@
 import { run } from '../db.js';
 import { nowIso } from './util.js';
 
-export function logActivity(req, action, entity = null, entityId = null, meta = null) {
+export async function logActivity(req, action, entity = null, entityId = null, meta = null) {
   try {
-    run(
+    await run(
       `INSERT INTO activity_log (user_id, user_name, action, entity, entity_id, meta, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [

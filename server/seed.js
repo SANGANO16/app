@@ -1,7 +1,7 @@
 // server/seed.js — builds the catalogue + accounts (+ optional demo orders)
 // usage: node server/seed.js [--force] [--demo]
 import {
-  db, run, get, migrate, setSetting, tx, getSetting,
+  db, run, get, all, migrate, setSetting, tx, getSetting,
 } from './db.js';
 import {
   CATEGORIES, MATTRESS_FAMILIES, COVER_BANDS, COVER_IMAGE, PILLOWS,
@@ -47,30 +47,31 @@ function rng(seedStr) {
   };
 }
 
-function wipe() {
+async function wipe() {
   const tables = [
     'order_items', 'payments', 'orders', 'stock_movements', 'variants', 'products',
     'reviews', 'categories', 'customers', 'contact_messages', 'activity_log',
     'coupons', 'users', 'settings',
   ];
-  db.exec('PRAGMA foreign_keys = OFF;');
-  for (const t of tables) db.exec(`DELETE FROM ${t};`);
-  db.exec(`DELETE FROM sqlite_sequence WHERE name IN (${tables.map((t) => `'${t}'`).join(',')});`);
-  db.exec('PRAGMA foreign_keys = ON;');
+  await run('PRAGMA foreign_keys = OFF;');
+  for (const t of tables) await run(`DELETE FROM ${t};`);
+  await run(`DELETE FROM sqlite_sequence WHERE name IN (${tables.map((t) => `'${t}'`).join(',')});`);
+  await run('PRAGMA foreign_keys = ON;');
 }
 
-export function seed({ demo = DEMO, force = FORCE } = {}) {
-  migrate();
-  const hasProducts = get('SELECT COUNT(*) AS c FROM products')?.c > 0;
+export async function seed({ demo = DEMO, force = FORCE } = {}) {
+  await migrate();
+  const row = await get('SELECT COUNT(*) AS c FROM products');
+  const hasProducts = Number(row?.c) > 0;
   if (hasProducts && !force) {
     console.log('Database already seeded — pass --force to rebuild.');
     return { skipped: true };
   }
-  if (force) wipe();
+  if (force) await wipe();
 
   const NOW = nowIso();
-  setSetting('jwt_secret', process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex'));
-  for (const [k, v] of Object.entries(SETTINGS_DEFAULTS)) setSetting(k, v);
+  await setSetting('jwt_secret', process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex'));
+  for (const [k, v] of Object.entries(SETTINGS_DEFAULTS)) await setSetting(k, v);
 
   // ---------- users ----------
   const staff = [
@@ -79,9 +80,9 @@ export function seed({ demo = DEMO, force = FORCE } = {}) {
     { name: 'Eric Nshimiyimana', email: 'eric@mtr.rw', role: 'sales', phone: '+250788333444', password: 'Sales@1234' },
     { name: 'Jean Claude Sangano', email: 'client@mtr.rw', role: 'client', phone: '+250788999000', password: 'Client@1234' },
   ];
-  tx(() => {
+  await tx(async () => {
     for (const u of staff) {
-      run(
+      await run(
         `INSERT INTO users (name, email, phone, password_hash, role, is_active, created_at, updated_at)
          VALUES (?,?,?,?,?,1,?,?)`,
         [u.name, u.email, u.phone, hashPassword(u.password), u.role, NOW, NOW]
@@ -90,9 +91,9 @@ export function seed({ demo = DEMO, force = FORCE } = {}) {
   });
 
   // ---------- categories ----------
-  tx(() => {
+  await tx(async () => {
     for (const c of CATEGORIES) {
-      run(
+      await run(
         `INSERT INTO categories (slug,name,name_rw,kind,parent_slug,image,description,sort_order,is_active)
          VALUES (?,?,?,?,?,?,?,?,1)`,
         [c.slug, c.name, c.name_rw, c.kind, c.parent_slug, c.image, c.description || null, c.sort_order]
@@ -104,12 +105,12 @@ export function seed({ demo = DEMO, force = FORCE } = {}) {
   const variantRows = [];
 
   // ---------- mattresses ----------
-  tx(() => {
+  await tx(async () => {
     for (const fam of MATTRESS_FAMILIES) {
       const priceByBand = fam.sizes;
       const lowest = Math.min(...Object.values(priceByBand));
       const ratio = fam.slug === 'five-star-spring' || fam.slug === 'ortho-medic' ? 0.62 : 0.58;
-      const res = run(
+      const res = await run(
         `INSERT INTO products (sku, slug, name, name_rw, category_slug, short_desc, description, features, badge,
            image, gallery, firmness, comfort, material, is_featured, is_active, created_at, updated_at)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
@@ -132,7 +133,7 @@ export function seed({ demo = DEMO, force = FORCE } = {}) {
           const price = Math.round((basePrice * mult) / 500) * 500;
           const r = rng(`${fam.sku}-${dims}`);
           const stock = Math.floor(r() * 26);
-          run(
+          await run(
             `INSERT INTO variants (product_id, sku, label, size, size_label, dimensions, price, cost, stock,
                low_stock_threshold, weight_kg, is_active, sort_order)
              VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)`,
@@ -153,12 +154,12 @@ export function seed({ demo = DEMO, force = FORCE } = {}) {
   });
 
   // ---------- covers ----------
-  tx(() => {
+  await tx(async () => {
     const bands = Object.keys(SIZE_META);
     for (const band of bands) {
       const cover = COVER_BANDS.find((c) => c.band === band) || { price: 6000, dims: SIZE_META[band].dims.slice(0, 2) };
       const slug = `cover-${slugify(band)}`;
-      const res = run(
+      const res = await run(
         `INSERT INTO products (sku, slug, name, name_rw, category_slug, short_desc, description, features, badge,
            image, gallery, firmness, comfort, material, is_featured, is_active, created_at, updated_at)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,1,?,?)`,
@@ -184,7 +185,7 @@ export function seed({ demo = DEMO, force = FORCE } = {}) {
       for (const dims of cover.dims) {
         sort += 1;
         const r = rng(`CV-${dims}`);
-        run(
+        await run(
           `INSERT INTO variants (product_id, sku, label, size, size_label, dimensions, price, cost, stock,
              low_stock_threshold, weight_kg, is_active, sort_order)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)`,
@@ -202,10 +203,10 @@ export function seed({ demo = DEMO, force = FORCE } = {}) {
   });
 
   // ---------- pillows ----------
-  tx(() => {
-    PILLOWS.forEach((p, idx) => {
+  await tx(async () => {
+    for (const [idx, p] of PILLOWS.entries()) {
       const slug = slugify(p.name);
-      const res = run(
+      const res = await run(
         `INSERT INTO products (sku, slug, name, name_rw, category_slug, short_desc, description, features, badge,
            image, gallery, firmness, comfort, material, is_featured, is_active, created_at, updated_at)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
@@ -230,7 +231,7 @@ export function seed({ demo = DEMO, force = FORCE } = {}) {
       const pid = Number(res.lastInsertRowid);
       productIds.push(pid);
       const r = rng(`PL-${p.name}`);
-      run(
+      await run(
         `INSERT INTO variants (product_id, sku, label, size, size_label, dimensions, price, cost, stock,
            low_stock_threshold, weight_kg, is_active, sort_order)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,1,1)`,
@@ -239,14 +240,14 @@ export function seed({ demo = DEMO, force = FORCE } = {}) {
           p.specs[0] || 'One size', p.price, costFromPrice(p.price, 0.55), Math.floor(r() * 70), 8, 1,
         ]
       );
-    });
+    }
   });
 
   // ---------- accessories ----------
-  tx(() => {
-    ACCESSORIES.forEach((a, idx) => {
+  await tx(async () => {
+    for (const [idx, a] of ACCESSORIES.entries()) {
       const slug = slugify(a.name);
-      const res = run(
+      const res = await run(
         `INSERT INTO products (sku, slug, name, name_rw, category_slug, short_desc, description, features, badge,
            image, gallery, firmness, comfort, material, is_featured, is_active, created_at, updated_at)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
@@ -260,26 +261,26 @@ export function seed({ demo = DEMO, force = FORCE } = {}) {
       const pid = Number(res.lastInsertRowid);
       productIds.push(pid);
       const r = rng(`AC-${a.name}`);
-      run(
+      await run(
         `INSERT INTO variants (product_id, sku, label, size, size_label, dimensions, price, cost, stock,
            low_stock_threshold, weight_kg, is_active, sort_order)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,1,1)`,
         [pid, `MTR-AC-${String(idx + 1).padStart(2, '0')}-STD`, 'Standard', 'one-size', 'Standard',
           a.specs[0], a.price, costFromPrice(a.price, 0.6), Math.floor(r() * 40), 5, 3]
       );
-    });
+    }
   });
 
   // ---------- coupons ----------
-  tx(() => {
-    run(`INSERT INTO coupons (code,type,value,min_subtotal,max_uses,used_count,starts_at,expires_at,is_active,created_at)
+  await tx(async () => {
+    await run(`INSERT INTO coupons (code,type,value,min_subtotal,max_uses,used_count,starts_at,expires_at,is_active,created_at)
          VALUES ('WELCOME10','percent',10,50000,100,0,?,?,1,?)`, [NOW, addDaysIso(NOW, 365), NOW]);
-    run(`INSERT INTO coupons (code,type,value,min_subtotal,max_uses,used_count,starts_at,expires_at,is_active,created_at)
+    await run(`INSERT INTO coupons (code,type,value,min_subtotal,max_uses,used_count,starts_at,expires_at,is_active,created_at)
          VALUES ('KIGALI5K','fixed',5000,80000,50,0,?,?,1,?)`, [NOW, addDaysIso(NOW, 180), NOW]);
   });
 
   // ---------- reviews (approved only) ----------
-  tx(() => {
+  await tx(async () => {
     const reviews = [
       ['plain-foam', 'Aline M.', 5, 'Very solid for the price. Gave it to my son for university.'],
       ['lala-salama', 'Patrick H.', 5, 'The removable cover is why I bought it. Washes easily.'],
@@ -293,27 +294,28 @@ export function seed({ demo = DEMO, force = FORCE } = {}) {
       ['memory-foam-topper', 'Yves G.', 5, 'Turned my firm mattress into a cloud.'],
     ];
     for (const [slug, name, rating, comment] of reviews) {
-      const p = get('SELECT id FROM products WHERE slug = ?', [slug]);
+      const p = await get('SELECT id FROM products WHERE slug = ?', [slug]);
       if (!p) continue;
-      run(`INSERT INTO reviews (product_id, customer_name, rating, comment, is_approved, created_at)
+      await run(`INSERT INTO reviews (product_id, customer_name, rating, comment, is_approved, created_at)
            VALUES (?,?,?,?,1,?)`, [p.id, name, rating, comment, addDaysIso(NOW, -Math.floor(Math.random() * 60) - 1)]);
     }
     // recompute aggregates
-    db.exec(`
+    await run(`
       UPDATE products SET
         rating = COALESCE((SELECT ROUND(AVG(rating),1) FROM reviews r WHERE r.product_id = products.id AND r.is_approved = 1), 0),
         review_count = COALESCE((SELECT COUNT(*) FROM reviews r WHERE r.product_id = products.id AND r.is_approved = 1), 0)
     `);
   });
 
-  if (DEMO) generateDemoSales();
+  if (demo) await generateDemoSales();
 
-  console.log(`✅ Seeded ${productIds.length} products, ${get('SELECT COUNT(*) AS c FROM variants').c} variants, ${staff.length} users.`);
+  const variantCount = await get('SELECT COUNT(*) AS c FROM variants');
+  console.log(`✅ Seeded ${productIds.length} products, ${variantCount.c} variants, ${staff.length} users.`);
   return { skipped: false, products: productIds.length };
 }
 
 /** 90 days of believable orders so the dashboards have something to show. */
-function generateDemoSales() {
+async function generateDemoSales() {
   const customersSeed = [
     ['Aline Mukamana', 'aline.m@example.rw', '0788111222', 'Kigali', 'Kimironko, KG 11 Ave'],
     ['Patrick Habimana', 'patrick.h@example.rw', '0788222333', 'Kigali', 'Nyamirambo, Rue 12'],
@@ -326,19 +328,20 @@ function generateDemoSales() {
     ['Yves Gakwaya', 'yves.g@example.rw', '0722999000', 'Rubavu', 'Gisenyi, near the lake'],
     ['Sandrine Iradukunda', 'sandrine.i@example.rw', '0788000111', 'Kigali', 'Nyarutarama'],
   ];
-  const salesIds = db.prepare("SELECT id FROM users WHERE role = 'sales'").all().map((r) => r.id);
-  const variants = db.prepare(`
+  const salesRows = await all("SELECT id FROM users WHERE role = 'sales'");
+  const salesIds = salesRows.map((r) => r.id);
+  const variants = await all(`
     SELECT v.id, v.price, v.cost, v.product_id, p.name AS pname, p.image, v.label, v.sku
-    FROM variants v JOIN products p ON p.id = v.product_id`).all();
+    FROM variants v JOIN products p ON p.id = v.product_id`);
 
   let seedCounter = 1;
   const mkRng = () => rng(`order-${seedCounter++}`);
 
-  tx(() => {
+  await tx(async () => {
     const custIds = [];
     const now = nowIso();
     for (const [name, email, phone, city, address] of customersSeed) {
-      const r = run(
+      const r = await run(
         `INSERT INTO customers (name,email,phone,city,address,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`,
         [name, email, phone, city, address, now, now]
       );
@@ -387,7 +390,7 @@ function generateDemoSales() {
       const method = ['momo', 'airtel', 'cash'][Math.floor(r() * 3)];
       const assigned = salesIds.length ? salesIds[Math.floor(r() * salesIds.length)] : null;
 
-      const res = run(
+      const res = await run(
         `INSERT INTO orders (order_no, customer_id, customer_name, customer_email, customer_phone, city, address, note,
            channel, status, payment_status, payment_method, subtotal, discount, coupon_code, delivery_fee, deposit_paid,
            total, amount_paid, assigned_to, delivery_date, delivered_at, created_at, updated_at)
@@ -403,14 +406,14 @@ function generateDemoSales() {
       );
       const oid = Number(res.lastInsertRowid);
       for (const it of items) {
-        run(
+        await run(
           `INSERT INTO order_items (order_id, variant_id, product_id, name, sku, image, unit_price, qty, line_total, cost)
            VALUES (?,?,?,?,?,?,?,?,?,?)`,
           [oid, it.v.id, it.v.product_id, `${it.v.pname} — ${it.v.label}`, it.v.sku, it.v.image, it.v.price, it.qty, it.line, it.v.cost]
         );
       }
       if (amountPaid > 0) {
-        run(`INSERT INTO payments (order_id, amount, method, reference, received_by, note, created_at)
+        await run(`INSERT INTO payments (order_id, amount, method, reference, received_by, note, created_at)
              VALUES (?,?,?,?,?,?,?)`,
           [oid, amountPaid, method, `DEMO-${oid}`, assigned, 'Demo payment', created]);
       }
@@ -419,5 +422,5 @@ function generateDemoSales() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  seed();
+  await seed();
 }

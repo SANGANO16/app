@@ -19,14 +19,14 @@ function scopedFilter(req) {
 }
 
 // ------------------------------------------------------------ dashboard
-salesRouter.get('/dashboard', staff, (req, res) => {
+salesRouter.get('/dashboard', staff, async (req, res) => {
   const scope = scopedFilter(req);
   const todayLite = dayBounds(new Date(), 2);
   const week = { start: addDaysIso(todayLite.start, -6), end: todayLite.end };
   // Kigali is UTC+2, so the first instant of the month in local time = (1st) 00:00 local
   const month = { start: monthStartIso(), end: todayLite.end };
 
-  const sum = (from, to) => get(
+  const sum = async (from, to) => await get(
     `SELECT COALESCE(SUM(total),0) AS revenue, COUNT(*) AS orders, COALESCE(SUM(amount_paid),0) AS collected
      FROM orders o WHERE ${scope.sql} AND o.status NOT IN ('cancelled','returned')
        AND o.created_at >= ? AND o.created_at < ?`,
@@ -34,33 +34,33 @@ salesRouter.get('/dashboard', staff, (req, res) => {
   );
 
   const kpis = {
-    today: sum(todayLite.start, todayLite.end),
-    week: sum(week.start, week.end),
-    month: sum(month.start, month.end),
-    pipeline: get(
+    today: await sum(todayLite.start, todayLite.end),
+    week: await sum(week.start, week.end),
+    month: await sum(month.start, month.end),
+    pipeline: await get(
       `SELECT COUNT(*) AS orders, COALESCE(SUM(total - amount_paid),0) AS outstanding
        FROM orders o WHERE ${scope.sql} AND o.status IN ('pending','confirmed','processing','out_for_delivery')`,
       scope.params
     ),
-    deliveredThisMonth: get(
+    deliveredThisMonth: (await get(
       `SELECT COUNT(*) c FROM orders o WHERE ${scope.sql} AND o.status='delivered' AND o.delivered_at >= ?`,
       [...scope.params, month.start]
-    ).c,
-    avgOrderValue: get(
+    )).c,
+    avgOrderValue: (await get(
       `SELECT COALESCE(ROUND(AVG(total)),0) v FROM orders o WHERE ${scope.sql} AND o.status NOT IN ('cancelled','returned')`,
       scope.params
-    ).v,
-    conversion: (() => {
-      const total = get(`SELECT COUNT(*) c FROM orders o WHERE ${scope.sql} AND o.created_at >= ?`, [...scope.params, month.start]).c;
-      const won = get(
+    )).v,
+    conversion: (async () => {
+      const total = (await get(`SELECT COUNT(*) c FROM orders o WHERE ${scope.sql} AND o.created_at >= ?`, [...scope.params, month.start])).c;
+      const won = (await get(
         `SELECT COUNT(*) c FROM orders o WHERE ${scope.sql} AND o.created_at >= ? AND o.status NOT IN ('cancelled','returned','pending','confirmed')`,
         [...scope.params, month.start]
-      ).c;
+      )).c;
       return total ? Math.round((won / total) * 100) : 0;
     })(),
   };
 
-  const pipelineByStatus = all(
+  const pipelineByStatus = await all(
     `SELECT o.status, COUNT(*) AS count, COALESCE(SUM(o.total),0) AS value
      FROM orders o WHERE ${scope.sql} GROUP BY o.status`,
     scope.params
@@ -70,7 +70,7 @@ salesRouter.get('/dashboard', staff, (req, res) => {
   const trend = [];
   for (let i = 13; i >= 0; i -= 1) {
     const b = dayBounds(new Date(Date.now() - i * 86400000), 2);
-    const row = get(
+    const row = await get(
       `SELECT COALESCE(SUM(total),0) revenue, COUNT(*) orders FROM orders o
        WHERE ${scope.sql} AND o.status NOT IN ('cancelled','returned') AND o.created_at >= ? AND o.created_at < ?`,
       [...scope.params, b.start, b.end]
@@ -78,7 +78,7 @@ salesRouter.get('/dashboard', staff, (req, res) => {
     trend.push({ date: b.start.slice(0, 10), revenue: row.revenue, orders: row.orders });
   }
 
-  const needsAction = all(
+  const needsAction = await all(
     `SELECT o.id, o.order_no, o.customer_name, o.customer_phone, o.status, o.payment_status, o.total, o.created_at
      FROM orders o
      WHERE ${scope.sql} AND (o.status = 'pending' OR o.status = 'out_for_delivery' OR
@@ -87,7 +87,7 @@ salesRouter.get('/dashboard', staff, (req, res) => {
     scope.params
   );
 
-  const topProducts = all(
+  const topProducts = await all(
     `SELECT i.name, i.sku, SUM(i.qty) AS qty, SUM(i.line_total) AS revenue, SUM(i.qty * i.cost) AS cost
      FROM order_items i JOIN orders o ON o.id = i.order_id
      WHERE ${scope.sql} AND o.status NOT IN ('cancelled','returned')
@@ -96,7 +96,7 @@ salesRouter.get('/dashboard', staff, (req, res) => {
     [...scope.params, month.start]
   );
 
-  const leaderboard = all(
+  const leaderboard = await all(
     `SELECT u.id, u.name, COUNT(o.id) AS orders, COALESCE(SUM(o.total),0) AS revenue
      FROM users u LEFT JOIN orders o ON o.assigned_to = u.id AND o.status NOT IN ('cancelled','returned')
        AND o.created_at >= ?
@@ -109,7 +109,7 @@ salesRouter.get('/dashboard', staff, (req, res) => {
 });
 
 // ------------------------------------------------------------ pipeline / orders
-salesRouter.get('/orders', staff, (req, res) => {
+salesRouter.get('/orders', staff, async (req, res) => {
   const { status, q, payment, assigned, from, to, page = '1', limit = '25', channel } = req.query;
   const where = ['1=1'];
   const params = [];
@@ -137,10 +137,11 @@ salesRouter.get('/orders', staff, (req, res) => {
   if (to) { where.push('o.created_at <= ?'); params.push(`${to}T23:59:59.999Z`); }
 
   const whereSql = where.join(' AND ');
-  const total = get(`SELECT COUNT(*) c FROM orders o WHERE ${whereSql}`, params).c;
+  const totalRow = await get(`SELECT COUNT(*) c FROM orders o WHERE ${whereSql}`, params);
+  const total = totalRow.c;
   const pageNum = Math.max(1, Number(page));
   const pageSize = Math.min(100, Math.max(5, Number(limit)));
-  const items = all(
+  const items = await all(
     `SELECT o.*, u.name AS agent_name,
        (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id) AS item_count
      FROM orders o LEFT JOIN users u ON u.id = o.assigned_to
@@ -153,15 +154,15 @@ salesRouter.get('/orders', staff, (req, res) => {
   res.json({ items, total, page: pageNum, pages: Math.max(1, Math.ceil(total / pageSize)) });
 });
 
-salesRouter.get('/orders/:id', staff, (req, res) => {
-  const data = getOrderById(Number(req.params.id));
+salesRouter.get('/orders/:id', staff, async (req, res) => {
+  const data = await getOrderById(Number(req.params.id));
   if (!data) return res.status(404).json({ error: 'Order not found' });
   res.json({ ...data, allowedTransitions: TRANSITIONS });
 });
 
-salesRouter.post('/orders', requirePermission('order:write'), (req, res) => {
+salesRouter.post('/orders', requirePermission('order:write'), async (req, res) => {
   const b = req.body || {};
-  const order = createOrder(
+  const order = await createOrder(
     {
       items: b.items,
       customer: b.customer,
@@ -173,46 +174,46 @@ salesRouter.post('/orders', requirePermission('order:write'), (req, res) => {
     },
     { userId: req.user.id, assignedTo: b.assigned_to ?? req.user.id }
   );
-  logActivity(req, 'order.manual_create', 'order', order.order.id, { total: order.order.total });
+  await logActivity(req, 'order.manual_create', 'order', order.order.id, { total: order.order.total });
   res.status(201).json(order);
 });
 
-salesRouter.patch('/orders/:id/status', requirePermission('order:write'), (req, res) => {
+salesRouter.patch('/orders/:id/status', requirePermission('order:write'), async (req, res) => {
   const { status, reason, delivery_date, assigned_to } = req.body || {};
   if (!ORDER_STATUSES.includes(status)) return res.status(400).json({ error: 'Unknown status' });
-  const data = changeOrderStatus(
+  const data = await changeOrderStatus(
     Number(req.params.id),
     status,
     req.user,
     { reason, delivery_date, assigned_to }
   );
-  logActivity(req, 'order.status', 'order', req.params.id, { status });
+  await logActivity(req, 'order.status', 'order', req.params.id, { status });
   res.json(data);
 });
 
-salesRouter.patch('/orders/:id/assign', requirePermission('order:assign'), (req, res) => {
+salesRouter.patch('/orders/:id/assign', requirePermission('order:assign'), async (req, res) => {
   const { assigned_to } = req.body || {};
-  const target = assigned_to ? get("SELECT id FROM users WHERE id = ? AND role IN ('sales','admin')", [Number(assigned_to)]) : null;
+  const target = assigned_to ? await get("SELECT id FROM users WHERE id = ? AND role IN ('sales','admin')", [Number(assigned_to)]) : null;
   if (assigned_to && !target) return res.status(400).json({ error: 'Choose a valid sales agent' });
-  run('UPDATE orders SET assigned_to = ?, updated_at = ? WHERE id = ?', [
+  await run('UPDATE orders SET assigned_to = ?, updated_at = ? WHERE id = ?', [
     target ? target.id : null, nowIso(), Number(req.params.id),
   ]);
-  logActivity(req, 'order.assign', 'order', req.params.id, { assigned_to });
+  await logActivity(req, 'order.assign', 'order', req.params.id, { assigned_to });
   res.json({ ok: true });
 });
 
-salesRouter.post('/orders/:id/payments', requirePermission('order:write'), (req, res) => {
-  const data = recordPayment(Number(req.params.id), req.body || {}, req.user);
-  logActivity(req, 'payment.record', 'order', req.params.id, { amount: req.body?.amount });
+salesRouter.post('/orders/:id/payments', requirePermission('order:write'), async (req, res) => {
+  const data = await recordPayment(Number(req.params.id), req.body || {}, req.user);
+  await logActivity(req, 'payment.record', 'order', req.params.id, { amount: req.body?.amount });
   res.json(data);
 });
 
-salesRouter.get('/agents', staff, (_req, res) => {
-  res.json({ items: all("SELECT id, name, email FROM users WHERE role IN ('sales','admin') AND is_active = 1") });
+salesRouter.get('/agents', staff, async (_req, res) => {
+  res.json({ items: await all("SELECT id, name, email FROM users WHERE role IN ('sales','admin') AND is_active = 1") });
 });
 
 // ------------------------------------------------------------ customers
-salesRouter.get('/customers', requirePermission('customer:read'), (req, res) => {
+salesRouter.get('/customers', requirePermission('customer:read'), async (req, res) => {
   const { q } = req.query;
   const params = [];
   let where = '1=1';
@@ -220,7 +221,7 @@ salesRouter.get('/customers', requirePermission('customer:read'), (req, res) => 
     where = '(c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ?)';
     params.push(`%${q}%`, `%${q}%`, `%${q}%`);
   }
-  const items = all(
+  const items = await all(
     `SELECT c.*,
        (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id) AS order_count,
        (SELECT COALESCE(SUM(o.total),0) FROM orders o WHERE o.customer_id = c.id AND o.status NOT IN ('cancelled','returned')) AS lifetime_value,
@@ -231,18 +232,18 @@ salesRouter.get('/customers', requirePermission('customer:read'), (req, res) => 
   res.json({ items });
 });
 
-salesRouter.get('/customers/:id', requirePermission('customer:read'), (req, res) => {
-  const c = get('SELECT * FROM customers WHERE id = ?', [Number(req.params.id)]);
+salesRouter.get('/customers/:id', requirePermission('customer:read'), async (req, res) => {
+  const c = await get('SELECT * FROM customers WHERE id = ?', [Number(req.params.id)]);
   if (!c) return res.status(404).json({ error: 'Customer not found' });
-  const orders = all('SELECT * FROM orders WHERE customer_id = ? ORDER BY created_at DESC', [c.id]);
+  const orders = await all('SELECT * FROM orders WHERE customer_id = ? ORDER BY created_at DESC', [c.id]);
   res.json({ customer: c, orders });
 });
 
-salesRouter.patch('/customers/:id', requirePermission('customer:write'), (req, res) => {
-  const c = get('SELECT * FROM customers WHERE id = ?', [Number(req.params.id)]);
+salesRouter.patch('/customers/:id', requirePermission('customer:write'), async (req, res) => {
+  const c = await get('SELECT * FROM customers WHERE id = ?', [Number(req.params.id)]);
   if (!c) return res.status(404).json({ error: 'Customer not found' });
   const b = req.body || {};
-  run(
+  await run(
     'UPDATE customers SET name=?, email=?, phone=?, city=?, address=?, notes=?, updated_at=? WHERE id=?',
     [b.name ?? c.name, b.email ?? c.email, b.phone ?? c.phone, b.city ?? c.city, b.address ?? c.address,
       b.notes ?? c.notes, nowIso(), c.id]
@@ -251,23 +252,23 @@ salesRouter.patch('/customers/:id', requirePermission('customer:write'), (req, r
 });
 
 // ------------------------------------------------------------ reports
-salesRouter.get('/reports', requirePermission('report:sales'), (req, res) => {
+salesRouter.get('/reports', requirePermission('report:sales'), async (req, res) => {
   const days = Math.min(365, Math.max(7, Number(req.query.days) || 30));
   const start = addDaysIso(dayBounds().start, -(days - 1));
 
-  const daily = all(
+  const daily = await all(
     `SELECT substr(created_at,1,10) AS day, COUNT(*) AS orders,
        COALESCE(SUM(total),0) AS revenue, COALESCE(SUM(amount_paid),0) AS collected
      FROM orders WHERE status NOT IN ('cancelled','returned') AND created_at >= ?
      GROUP BY day ORDER BY day`,
     [start]
   );
-  const byStatus = all('SELECT status, COUNT(*) count, COALESCE(SUM(total),0) value FROM orders GROUP BY status');
-  const byChannel = all(
+  const byStatus = await all('SELECT status, COUNT(*) count, COALESCE(SUM(total),0) value FROM orders GROUP BY status');
+  const byChannel = await all(
     `SELECT channel, COUNT(*) count, COALESCE(SUM(total),0) revenue FROM orders
      WHERE status NOT IN ('cancelled','returned') GROUP BY channel`
   );
-  const byCategory = all(
+  const byCategory = await all(
     `SELECT p.category_slug AS category, SUM(i.qty) qty, SUM(i.line_total) revenue,
             SUM(i.qty * i.cost) cost
      FROM order_items i
@@ -277,18 +278,18 @@ salesRouter.get('/reports', requirePermission('report:sales'), (req, res) => {
      GROUP BY p.category_slug ORDER BY revenue DESC`,
     [start]
   );
-  const byCity = all(
+  const byCity = await all(
     `SELECT COALESCE(city,'Unknown') city, COUNT(*) orders, COALESCE(SUM(total),0) revenue
      FROM orders WHERE status NOT IN ('cancelled','returned') GROUP BY city ORDER BY revenue DESC`
   );
-  const topProducts = all(
+  const topProducts = await all(
     `SELECT i.name, i.sku, SUM(i.qty) qty, SUM(i.line_total) revenue, SUM(i.qty*i.cost) cost
      FROM order_items i JOIN orders o ON o.id = i.order_id
      WHERE o.status NOT IN ('cancelled','returned') AND o.created_at >= ?
      GROUP BY i.name ORDER BY revenue DESC LIMIT 15`,
     [start]
   );
-  const totals = get(
+  const totals = await get(
     `SELECT COUNT(*) AS orders, COALESCE(SUM(o.total),0) AS revenue,
             COALESCE((SELECT SUM(i.qty * i.cost) FROM order_items i WHERE i.order_id IN
                       (SELECT oo.id FROM orders oo WHERE oo.status NOT IN ('cancelled','returned')
@@ -297,7 +298,7 @@ salesRouter.get('/reports', requirePermission('report:sales'), (req, res) => {
      FROM orders o WHERE o.status NOT IN ('cancelled','returned') AND o.created_at >= ?`,
     [start, start]
   );
-  const customers = get('SELECT COUNT(*) total, SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) newOnes FROM customers', [start]);
+  const customers = await get('SELECT COUNT(*) total, SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) newOnes FROM customers', [start]);
 
   res.json({
     range: { days, start },

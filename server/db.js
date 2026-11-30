@@ -1,4 +1,5 @@
 // server/db.js — Turso / libSQL persistence layer
+try { process.loadEnvFile(); } catch {}
 import { createClient } from '@libsql/client';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';

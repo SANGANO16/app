@@ -47,21 +47,21 @@ export function requirePermission(permission) {
 export const hashPassword = (plain) => bcrypt.hashSync(plain, 10);
 export const verifyPassword = (plain, hash) => bcrypt.compareSync(plain, hash);
 
-function secret() {
-  return process.env.JWT_SECRET || getSetting('jwt_secret', 'mtr-dev-secret-change-me');
+async function secret() {
+  return process.env.JWT_SECRET || await getSetting('jwt_secret', 'mtr-dev-secret-change-me');
 }
 
-export function signToken(user) {
+export async function signToken(user) {
   return jwt.sign(
     { sub: user.id, role: user.role, email: user.email },
-    secret(),
+    await secret(),
     { expiresIn: '7d' }
   );
 }
 
-export function verifyToken(token) {
+export async function verifyToken(token) {
   try {
-    return jwt.verify(token, secret());
+    return jwt.verify(token, await secret());
   } catch {
     return null;
   }
@@ -93,17 +93,21 @@ export function sessionCookieOptions() {
 }
 
 /** Populates req.user from the session cookie (or Bearer token for API clients). */
-export function attachUser(req, _res, next) {
-  const bearer = req.headers.authorization?.startsWith('Bearer ')
-    ? req.headers.authorization.slice(7)
-    : null;
-  const token = bearer || req.cookies?.[COOKIE_NAME];
-  if (token) {
-    const payload = verifyToken(token);
-    if (payload?.sub) {
-      const row = get('SELECT * FROM users WHERE id = ? AND is_active = 1', [payload.sub]);
-      if (row) req.user = publicUser(row);
+export async function attachUser(req, _res, next) {
+  try {
+    const bearer = req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7)
+      : null;
+    const token = bearer || req.cookies?.[COOKIE_NAME];
+    if (token) {
+      const payload = await verifyToken(token);
+      if (payload?.sub) {
+        const row = await get('SELECT * FROM users WHERE id = ? AND is_active = 1', [payload.sub]);
+        if (row) req.user = publicUser(row);
+      }
     }
+  } catch (err) {
+    return next(err);
   }
   next();
 }

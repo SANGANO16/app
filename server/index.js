@@ -6,7 +6,7 @@ import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 
 import { fileURLToPath } from 'node:url';
-import { migrate, get, run, dbFile } from './db.js';
+import { migrate, get, dbFile } from './db.js';
 import { attachUser } from './lib/auth.js';
 import { catalogRouter } from './routes/catalog.js';
 import { authRouter } from './routes/auth.js';
@@ -40,7 +40,11 @@ export function createApp() {
   app.use('/api/admin', adminRouter);
   app.use('/api/sales', salesRouter);
 
-  app.get('/api/health', (_req, res) => res.json({ ok: true, db: dbFile, time: new Date().toISOString() }));
+  app.get('/api/health', (_req, res) => res.json({
+    ok: true,
+    db: process.env.TURSO_DATABASE_URL ? 'turso' : dbFile,
+    time: new Date().toISOString(),
+  }));
 
   // static media
   app.use(express.static(PUBLIC_DIR, {
@@ -77,15 +81,16 @@ export function createApp() {
   return app;
 }
 
-export function bootstrapData() {
-  migrate();
-  if (!get('SELECT COUNT(*) c FROM products').c) {
+export async function bootstrapData() {
+  await migrate();
+  const row = await get('SELECT COUNT(*) c FROM products');
+  if (!Number(row?.c)) {
     console.log('⚠️  Database is empty — run `npm run seed:demo` to load the catalogue.');
   }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  bootstrapData();
+  await bootstrapData();
   const PORT = Number(process.env.PORT) || 4000;
   const app = createApp();
   app.listen(PORT, () => {

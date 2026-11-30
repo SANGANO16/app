@@ -1,6 +1,7 @@
 // server/routes/catalog.js — public storefront catalogue + search
 import { Router } from 'express';
 import { all, get, getSetting, run } from '../db.js';
+import { asyncHandler } from '../lib/asyncHandler.js';
 
 export const catalogRouter = Router();
 
@@ -28,32 +29,36 @@ const PRODUCT_SELECT = `
   FROM products p
 `;
 
-catalogRouter.get('/settings', (_req, res) => {
+catalogRouter.get('/settings', asyncHandler(async (_req, res) => {
   res.json({
-    store: getSetting('store', {}),
-    commerce: getSetting('commerce', {}),
+    store: await getSetting('store', {}),
+    commerce: await getSetting('commerce', {}),
   });
-});
+}));
 
-catalogRouter.get('/categories', (_req, res) => {
-  const rows = all(`SELECT * FROM categories WHERE is_active = 1 ORDER BY sort_order`);
-  const groups = rows.filter((r) => r.kind === 'group').map((g) => ({
-    ...g,
-    children: rows.filter((r) => r.parent_slug === g.slug),
-    productCount: get(
+catalogRouter.get('/categories', asyncHandler(async (_req, res) => {
+  const rows = await all(`SELECT * FROM categories WHERE is_active = 1 ORDER BY sort_order`);
+  const groups = [];
+  for (const g of rows.filter((r) => r.kind === 'group')) {
+    const pc = await get(
       `SELECT COUNT(*) AS c FROM products p WHERE p.is_active = 1 AND (
          p.category_slug = ? OR p.category_slug IN (SELECT slug FROM categories WHERE parent_slug = ?))`,
       [g.slug, g.slug]
-    ).c,
-  }));
+    );
+    groups.push({
+      ...g,
+      children: rows.filter((r) => r.parent_slug === g.slug),
+      productCount: pc.c,
+    });
+  }
   res.json(groups);
-});
+}));
 
 /**
  * GET /api/catalog/products
  * ?category=mattress&type=plain-foam&q=prestige&min=&max=&size=queen&sort=price_asc|price_desc|newest|rating&page=1&limit=12&featured=1
  */
-catalogRouter.get('/products', (req, res) => {
+catalogRouter.get('/products', asyncHandler(async (req, res) => {
   const {
     category, type, q, min, max, size, featured, sort = 'recommended', page = '1', limit = '12', inStock,
   } = req.query;
@@ -89,8 +94,9 @@ catalogRouter.get('/products', (req, res) => {
   const pageSize = Math.min(60, Math.max(1, Number(limit) || 12));
   const whereSql = `WHERE ${where.join(' AND ')}`;
 
-  const total = get(`SELECT COUNT(*) AS c FROM products p ${whereSql}`, params).c;
-  const rows = all(
+  const totalRow = await get(`SELECT COUNT(*) AS c FROM products p ${whereSql}`, params);
+  const total = totalRow.c;
+  const rows = await all(
     `${PRODUCT_SELECT} ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
     [...params, pageSize, (pageNum - 1) * pageSize]
   );
@@ -102,61 +108,62 @@ catalogRouter.get('/products', (req, res) => {
     pages: Math.max(1, Math.ceil(total / pageSize)),
     limit: pageSize,
   });
-});
+}));
 
-catalogRouter.get('/products/:slug', (req, res) => {
-  const p = get(`${PRODUCT_SELECT} WHERE p.slug = ? AND p.is_active = 1`, [req.params.slug]);
+catalogRouter.get('/products/:slug', asyncHandler(async (req, res) => {
+  const p = await get(`${PRODUCT_SELECT} WHERE p.slug = ? AND p.is_active = 1`, [req.params.slug]);
   if (!p) return res.status(404).json({ error: 'Product not found' });
 
   const product = parseProduct(p);
-  const variants = all(
+  const variants = await all(
     `SELECT id, sku, label, size, size_label, dimensions, price, stock, is_active
      FROM variants WHERE product_id = ? AND is_active = 1 ORDER BY sort_order`,
     [p.id]
   );
-  const reviews = all(
+  const reviews = await all(
     `SELECT id, customer_name, rating, comment, created_at FROM reviews
      WHERE product_id = ? AND is_approved = 1 ORDER BY created_at DESC LIMIT 20`,
     [p.id]
   );
-  const related = all(
+  const relatedRows = await all(
     `${PRODUCT_SELECT} WHERE p.is_active = 1 AND p.id != ? AND p.category_slug = ? ORDER BY p.rating DESC LIMIT 4`,
     [p.id, p.category_slug]
-  ).map(parseProduct);
-  const category = get('SELECT * FROM categories WHERE slug = ?', [p.category_slug]);
+  );
+  const related = relatedRows.map(parseProduct);
+  const category = await get('SELECT * FROM categories WHERE slug = ?', [p.category_slug]);
 
   res.json({ product, variants, reviews, related, category });
-});
+}));
 
 /** Facets used by the storefront filter sidebar. */
-catalogRouter.get('/facets', (_req, res) => {
-  const sizes = all(`SELECT DISTINCT size FROM variants WHERE size IS NOT NULL AND size != 'one-size' ORDER BY size`);
-  const price = get(`SELECT COALESCE(MIN(price),0) AS min, COALESCE(MAX(price),0) AS max FROM variants`);
-  const types = all(`SELECT slug, name, name_rw FROM categories WHERE kind='type' AND is_active=1 ORDER BY sort_order`);
+catalogRouter.get('/facets', asyncHandler(async (_req, res) => {
+  const sizes = await all(`SELECT DISTINCT size FROM variants WHERE size IS NOT NULL AND size != 'one-size' ORDER BY size`);
+  const price = await get(`SELECT COALESCE(MIN(price),0) AS min, COALESCE(MAX(price),0) AS max FROM variants`);
+  const types = await all(`SELECT slug, name, name_rw FROM categories WHERE kind='type' AND is_active=1 ORDER BY sort_order`);
   res.json({ sizes: sizes.map((s) => s.size), price, types });
-});
+}));
 
-catalogRouter.post('/reviews', (req, res) => {
+catalogRouter.post('/reviews', asyncHandler(async (req, res) => {
   const { productId, name, rating, comment } = req.body || {};
   if (!productId || !name || !rating) return res.status(400).json({ error: 'name, rating and productId are required' });
   const r = Math.min(5, Math.max(1, Number(rating)));
-  if (!get('SELECT id FROM products WHERE id = ?', [productId])) {
+  if (!await get('SELECT id FROM products WHERE id = ?', [productId])) {
     return res.status(404).json({ error: 'Product not found' });
   }
-  run(
+  await run(
     `INSERT INTO reviews (product_id, customer_name, rating, comment, is_approved, created_at)
      VALUES (?,?,?,?,0,?)`,
     [Number(productId), String(name).slice(0, 80), r, String(comment || '').slice(0, 600), new Date().toISOString()]
   );
   res.status(201).json({ ok: true, message: 'Thank you — your review is awaiting moderation.' });
-});
+}));
 
-catalogRouter.post('/contact', (req, res) => {
+catalogRouter.post('/contact', asyncHandler(async (req, res) => {
   const { name, email, phone, message } = req.body || {};
   if (!name || !message) return res.status(400).json({ error: 'name and message are required' });
-  run(
+  await run(
     `INSERT INTO contact_messages (name,email,phone,message,is_read,created_at) VALUES (?,?,?,?,0,?)`,
     [name, email || null, phone || null, String(message).slice(0, 2000), new Date().toISOString()]
   );
   res.status(201).json({ ok: true, message: 'Message received — we will call you back.' });
-});
+}));
