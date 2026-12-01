@@ -9,13 +9,17 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = process.env.MTR_DATA_DIR || path.join(ROOT, 'data');
-if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-
 const DB_FILE = process.env.MTR_DB_FILE || path.join(DATA_DIR, 'mtr.db');
 export const dbFile = DB_FILE;
 
-const tursoUrl = process.env.TURSO_DATABASE_URL;
-const tursoAuthToken = process.env.TURSO_AUTH_TOKEN;
+const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
+const tursoAuthToken = process.env.TURSO_AUTH_TOKEN?.trim();
+
+if (process.env.NODE_ENV === 'production' && (!tursoUrl || !tursoAuthToken)) {
+  throw new Error('Production requires TURSO_DATABASE_URL and TURSO_AUTH_TOKEN; configure both in the host environment.');
+}
+
+if (!tursoUrl && !fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
 export const db = createClient(
   tursoUrl

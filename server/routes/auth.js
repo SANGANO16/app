@@ -21,17 +21,18 @@ const loginLimiter = rateLimit({
 
 authRouter.post('/register', asyncHandler(async (req, res) => {
   const { name, email, phone, password } = req.body || {};
-  if (!name || !email || !password) return res.status(400).json({ error: 'Name, email and password are required' });
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (!name || !normalizedEmail || !password) return res.status(400).json({ error: 'Name, email and password are required' });
   if (String(password).length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Invalid email address' });
-  if (await get('SELECT id FROM users WHERE email = ?', [String(email).toLowerCase()])) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) return res.status(400).json({ error: 'Invalid email address' });
+  if (await get('SELECT id FROM users WHERE email = ?', [normalizedEmail])) {
     return res.status(409).json({ error: 'An account with this email already exists' });
   }
   const now = nowIso();
   const info = await run(
     `INSERT INTO users (name,email,phone,password_hash,role,is_active,created_at,updated_at)
      VALUES (?,?,?,?,'client',1,?,?)`,
-    [name, String(email).toLowerCase(), phone || null, hashPassword(password), now, now]
+    [name, normalizedEmail, phone || null, hashPassword(password), now, now]
   );
   const user = await get('SELECT * FROM users WHERE id = ?', [Number(info.lastInsertRowid)]);
   const token = await signToken(user);
@@ -42,7 +43,8 @@ authRouter.post('/register', asyncHandler(async (req, res) => {
 
 authRouter.post('/login', loginLimiter, asyncHandler(async (req, res) => {
   const { email, password } = req.body || {};
-  const user = await get('SELECT * FROM users WHERE email = ?', [String(email || '').toLowerCase()]);
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const user = await get('SELECT * FROM users WHERE email = ?', [normalizedEmail]);
   if (!user || !user.is_active || !verifyPassword(String(password || ''), user.password_hash)) {
     return res.status(401).json({ error: 'Invalid email or password' });
   }

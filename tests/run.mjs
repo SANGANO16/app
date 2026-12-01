@@ -3,7 +3,7 @@
 // exercises auth, RBAC, catalogue, pricing, stock and the order state machine.
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -69,6 +69,25 @@ after(() => { child?.kill(); });
 
 /* ================================================================== health */
 describe('health & catalogue', () => {
+  test('production refuses to fall back when Turso configuration is missing', () => {
+    const result = spawnSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      "import('./server/db.js')",
+    ], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        TURSO_DATABASE_URL: '',
+        TURSO_AUTH_TOKEN: '',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /requires TURSO_DATABASE_URL and TURSO_AUTH_TOKEN/i);
+  });
+
   test('health endpoint responds', async () => {
     const r = await fetch(`${BASE}/api/health`);
     assert.equal(r.status, 200);
@@ -201,6 +220,23 @@ describe('authentication & RBAC', () => {
     const r = await s('POST', '/api/auth/register', { name: 'Test Buyer', email, password: 'Testing@1234', phone: '+250788123456' });
     assert.equal(r.status, 201);
     assert.equal(r.data.user.role, 'client');
+  });
+
+  test('registration and login normalize email whitespace and case', async () => {
+    const email = `normalize${Date.now()}@example.com`;
+    const registration = await session()('POST', '/api/auth/register', {
+      name: 'Normalized Buyer',
+      email: ` ${email.toUpperCase()} `,
+      password: 'Testing@1234',
+    });
+    assert.equal(registration.status, 201);
+
+    const login = await session()('POST', '/api/auth/login', {
+      email: ` ${email.toUpperCase()} `,
+      password: 'Testing@1234',
+    });
+    assert.equal(login.status, 200);
+    assert.equal(login.data.user.role, 'client');
   });
 
   test('logging out clears the session', async () => {
