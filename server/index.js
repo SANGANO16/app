@@ -49,6 +49,7 @@ export function createApp() {
   // static media
   app.use(express.static(PUBLIC_DIR, {
     setHeaders(res, filePath) {
+      if (/\.avif$/i.test(filePath)) res.setHeader('Content-Type', 'image/avif');
       if (/\.(webp|avif|jpg|jpeg|png|gif|svg|woff2?)$/i.test(filePath)) {
         res.setHeader('Cache-Control', 'public, max-age=604800');
       } else {

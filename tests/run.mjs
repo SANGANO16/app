@@ -76,6 +76,12 @@ describe('health & catalogue', () => {
     assert.equal(body.ok, true);
   });
 
+  test('AVIF product images use the correct media type', async () => {
+    const r = await fetch(`${BASE}/media/imyendayamatera/Slide-1.avif`);
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get('content-type'), /^image\/avif(?:;|$)/i);
+  });
+
   test('categories expose 4 groups and 6 mattress types', async () => {
     const r = await api('GET', '/api/catalog/categories');
     assert.equal(r.status, 200);
