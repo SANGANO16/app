@@ -86,7 +86,7 @@ adminRouter.get('/products', asyncHandler(async (req, res) => {
      FROM products p WHERE ${where.join(' AND ')} ORDER BY p.category_slug, p.name`,
     params
   );
-  res.json({ items: rows.map((p) => ({ ...p, features: parseJSON(p.features), gallery: parseJSON(p.gallery) })) }));
+  res.json({ items: rows.map((p) => ({ ...p, features: parseJSON(p.features), gallery: parseJSON(p.gallery) })) });
 }));
 
 adminRouter.get('/products/:id', asyncHandler(async (req, res) => {
@@ -147,7 +147,7 @@ adminRouter.post('/products', asyncHandler(async (req, res) => {
     );
   }
   await logActivity(req, 'product.create', 'product', id, { name: d.name });
-  res.status(201).json({ id, slug }));
+  res.status(201).json({ id, slug });
 }));
 
 adminRouter.patch('/products/:id', asyncHandler(async (req, res) => {
@@ -174,6 +174,10 @@ adminRouter.delete('/products/:id', asyncHandler(async (req, res) => {
 }));
 
 adminRouter.post('/upload', upload.single('image'), asyncHandler(async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
+  res.json({ url: `uploads/${req.file.filename}` });
+}));
+
 // ---------------------------------------------------------------- stock
 adminRouter.get('/stock', asyncHandler(async (req, res) => {
   const { q, low } = req.query;
@@ -219,9 +223,5 @@ adminRouter.get('/stock/movements', asyncHandler(async (req, res) => {
      ORDER BY m.id DESC LIMIT 100`
   );
   res.json({ items: rows });
-}));
-
-  if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
-  res.json({ url: `uploads/${req.file.filename}` });
 }));
 

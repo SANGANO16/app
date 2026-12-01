@@ -1,6 +1,7 @@
 // server/routes/sales.js — sales-manager workspace: pipeline, customers, KPIs
 import { Router } from 'express';
 import { all, get, run } from '../db.js';
+import { asyncHandler } from '../lib/asyncHandler.js';
 import { requirePermission } from '../lib/auth.js';
 import {
   changeOrderStatus, recordPayment, getOrderById, createOrder, ORDER_STATUSES, TRANSITIONS,
@@ -19,7 +20,7 @@ function scopedFilter(req) {
 }
 
 // ------------------------------------------------------------ dashboard
-salesRouter.get('/dashboard', staff, async (req, res) => {
+salesRouter.get('/dashboard', staff, asyncHandler(async (req, res) => {
   const scope = scopedFilter(req);
   const todayLite = dayBounds(new Date(), 2);
   const week = { start: addDaysIso(todayLite.start, -6), end: todayLite.end };
@@ -106,10 +107,10 @@ salesRouter.get('/dashboard', staff, async (req, res) => {
   );
 
   res.json({ kpis, pipelineByStatus, trend, needsAction, topProducts, leaderboard, today: todayLite.start.slice(0, 10) });
-});
+}));
 
 // ------------------------------------------------------------ pipeline / orders
-salesRouter.get('/orders', staff, async (req, res) => {
+salesRouter.get('/orders', staff, asyncHandler(async (req, res) => {
   const { status, q, payment, assigned, from, to, page = '1', limit = '25', channel } = req.query;
   const where = ['1=1'];
   const params = [];
@@ -152,15 +153,15 @@ salesRouter.get('/orders', staff, async (req, res) => {
     [...params, pageSize, (pageNum - 1) * pageSize]
   );
   res.json({ items, total, page: pageNum, pages: Math.max(1, Math.ceil(total / pageSize)) });
-});
+}));
 
-salesRouter.get('/orders/:id', staff, async (req, res) => {
+salesRouter.get('/orders/:id', staff, asyncHandler(async (req, res) => {
   const data = await getOrderById(Number(req.params.id));
   if (!data) return res.status(404).json({ error: 'Order not found' });
   res.json({ ...data, allowedTransitions: TRANSITIONS });
-});
+}));
 
-salesRouter.post('/orders', requirePermission('order:write'), async (req, res) => {
+salesRouter.post('/orders', requirePermission('order:write'), asyncHandler(async (req, res) => {
   const b = req.body || {};
   const order = await createOrder(
     {
@@ -176,9 +177,9 @@ salesRouter.post('/orders', requirePermission('order:write'), async (req, res) =
   );
   await logActivity(req, 'order.manual_create', 'order', order.order.id, { total: order.order.total });
   res.status(201).json(order);
-});
+}));
 
-salesRouter.patch('/orders/:id/status', requirePermission('order:write'), async (req, res) => {
+salesRouter.patch('/orders/:id/status', requirePermission('order:write'), asyncHandler(async (req, res) => {
   const { status, reason, delivery_date, assigned_to } = req.body || {};
   if (!ORDER_STATUSES.includes(status)) return res.status(400).json({ error: 'Unknown status' });
   const data = await changeOrderStatus(
@@ -189,9 +190,9 @@ salesRouter.patch('/orders/:id/status', requirePermission('order:write'), async 
   );
   await logActivity(req, 'order.status', 'order', req.params.id, { status });
   res.json(data);
-});
+}));
 
-salesRouter.patch('/orders/:id/assign', requirePermission('order:assign'), async (req, res) => {
+salesRouter.patch('/orders/:id/assign', requirePermission('order:assign'), asyncHandler(async (req, res) => {
   const { assigned_to } = req.body || {};
   const target = assigned_to ? await get("SELECT id FROM users WHERE id = ? AND role IN ('sales','admin')", [Number(assigned_to)]) : null;
   if (assigned_to && !target) return res.status(400).json({ error: 'Choose a valid sales agent' });
@@ -200,20 +201,20 @@ salesRouter.patch('/orders/:id/assign', requirePermission('order:assign'), async
   ]);
   await logActivity(req, 'order.assign', 'order', req.params.id, { assigned_to });
   res.json({ ok: true });
-});
+}));
 
-salesRouter.post('/orders/:id/payments', requirePermission('order:write'), async (req, res) => {
+salesRouter.post('/orders/:id/payments', requirePermission('order:write'), asyncHandler(async (req, res) => {
   const data = await recordPayment(Number(req.params.id), req.body || {}, req.user);
   await logActivity(req, 'payment.record', 'order', req.params.id, { amount: req.body?.amount });
   res.json(data);
-});
+}));
 
-salesRouter.get('/agents', staff, async (_req, res) => {
+salesRouter.get('/agents', staff, asyncHandler(async (_req, res) => {
   res.json({ items: await all("SELECT id, name, email FROM users WHERE role IN ('sales','admin') AND is_active = 1") });
-});
+}));
 
 // ------------------------------------------------------------ customers
-salesRouter.get('/customers', requirePermission('customer:read'), async (req, res) => {
+salesRouter.get('/customers', requirePermission('customer:read'), asyncHandler(async (req, res) => {
   const { q } = req.query;
   const params = [];
   let where = '1=1';
@@ -230,16 +231,16 @@ salesRouter.get('/customers', requirePermission('customer:read'), async (req, re
     params
   );
   res.json({ items });
-});
+}));
 
-salesRouter.get('/customers/:id', requirePermission('customer:read'), async (req, res) => {
+salesRouter.get('/customers/:id', requirePermission('customer:read'), asyncHandler(async (req, res) => {
   const c = await get('SELECT * FROM customers WHERE id = ?', [Number(req.params.id)]);
   if (!c) return res.status(404).json({ error: 'Customer not found' });
   const orders = await all('SELECT * FROM orders WHERE customer_id = ? ORDER BY created_at DESC', [c.id]);
   res.json({ customer: c, orders });
-});
+}));
 
-salesRouter.patch('/customers/:id', requirePermission('customer:write'), async (req, res) => {
+salesRouter.patch('/customers/:id', requirePermission('customer:write'), asyncHandler(async (req, res) => {
   const c = await get('SELECT * FROM customers WHERE id = ?', [Number(req.params.id)]);
   if (!c) return res.status(404).json({ error: 'Customer not found' });
   const b = req.body || {};
@@ -249,10 +250,10 @@ salesRouter.patch('/customers/:id', requirePermission('customer:write'), async (
       b.notes ?? c.notes, nowIso(), c.id]
   );
   res.json({ ok: true });
-});
+}));
 
 // ------------------------------------------------------------ reports
-salesRouter.get('/reports', requirePermission('report:sales'), async (req, res) => {
+salesRouter.get('/reports', requirePermission('report:sales'), asyncHandler(async (req, res) => {
   const days = Math.min(365, Math.max(7, Number(req.query.days) || 30));
   const start = addDaysIso(dayBounds().start, -(days - 1));
 
@@ -305,4 +306,4 @@ salesRouter.get('/reports', requirePermission('report:sales'), async (req, res) 
     totals: { ...totals, grossProfit: totals.revenue - totals.cost, margin: totals.revenue ? Math.round(((totals.revenue - totals.cost) / totals.revenue) * 100) : 0 },
     daily, byStatus, byChannel, byCategory, byCity, topProducts, customers,
   });
-});
+}));
